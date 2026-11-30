@@ -1,0 +1,50 @@
+#!/bin/sh
+# Fake gcloud used by the act tests. Records every invocation to a log file in
+# the workspace (visible both inside the Docker action and on the runner) and
+# returns canned responses for the subcommands the action uses.
+LOG="${FAKE_GCLOUD_LOG:-${GITHUB_WORKSPACE:-/github/workspace}/.gcloud-calls.log}"
+echo "gcloud $*" >> "$LOG"
+
+case "$*" in
+  version*)
+    echo "Google Cloud SDK 0.0.0-fake"
+    exit 0
+    ;;
+  "auth activate-service-account"*)
+    echo "Activated service account credentials (fake)"
+    exit 0
+    ;;
+  "container images list-tags"*)
+    cat <<'EOF'
+[
+  {"digest": "sha256:aaa", "tags": ["1.2.0", "latest"]},
+  {"digest": "sha256:bbb", "tags": ["1.10.0"]},
+  {"digest": "sha256:ccc", "tags": ["1.9.3"]},
+  {"digest": "sha256:ddd", "tags": ["2.0.0"]},
+  {"digest": "sha256:eee", "tags": ["dev-abc"]}
+]
+EOF
+    exit 0
+    ;;
+  "run services describe"*)
+    if [ "${FAKE_SERVICE_EXISTS:-false}" = "true" ]; then
+      echo "service exists"
+      exit 0
+    fi
+    echo "ERROR: (gcloud.run.services.describe) Cannot find service" >&2
+    exit 1
+    ;;
+  "run deploy"*)
+    echo "Deploying container to Cloud Run service (fake)"
+    echo "Done."
+    exit 0
+    ;;
+  "run services update-traffic"*)
+    echo "Updating traffic... Done."
+    echo "URL: https://fake-service-abc123-ew.a.run.app"
+    exit 0
+    ;;
+esac
+
+echo "fake gcloud: unhandled command: $*" >&2
+exit 2

@@ -1,0 +1,48 @@
+name: Test image tag resolved from pattern
+on:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - name: Prepare fake gcloud
+        run: |
+          chmod +x "$GITHUB_WORKSPACE/tests/fixtures/bin/gcloud"
+          rm -f "$GITHUB_WORKSPACE/.gcloud-calls.log"
+      - id: action
+        uses: .
+        env:
+          BASH_ENV: ${{ github.workspace }}/tests/fixtures/gcloud-bash-env.sh
+        with:
+          project_id: my-project
+          image_name: gcr.io/my-project/my-image
+          image_tag_pattern: '1\.[0-9]+\.[0-9]+'
+          service_name: pattern-svc
+          gcp_region: us-central1
+      - name: Assert highest matching tag was deployed
+        env:
+          REVISION: ${{ steps.action.outputs.cloud_run_revision }}
+          TAG: ${{ steps.action.outputs.deployed_image_tag }}
+        run: |
+          echo "revision: $REVISION"
+          echo "tag: $TAG"
+          if [ "$TAG" != "1.10.0" ]; then
+            echo "FAIL: expected 1.10.0 (highest 1.x by version sort)"
+            exit 1
+          fi
+          if ! echo "$REVISION" | grep -qE '^pattern-svc-v1-10-0-t[0-9]+$'; then
+            echo "FAIL: unexpected revision"
+            exit 1
+          fi
+          LOG="$GITHUB_WORKSPACE/.gcloud-calls.log"
+          cat "$LOG"
+          if ! grep -q '^gcloud container images list-tags gcr.io/my-project/my-image' "$LOG"; then
+            echo "FAIL: list-tags not called"
+            exit 1
+          fi
+          if ! grep '^gcloud run deploy' "$LOG" | grep -qF -- "--image=gcr.io/my-project/my-image:1.10.0"; then
+            echo "FAIL: deploy did not use resolved image"
+            exit 1
+          fi
+          echo "PASS"

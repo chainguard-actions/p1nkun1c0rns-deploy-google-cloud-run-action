@@ -1,0 +1,51 @@
+name: Test revision prefix truncation for long service names
+on:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - name: Prepare fake gcloud
+        run: |
+          chmod +x "$GITHUB_WORKSPACE/tests/fixtures/bin/gcloud"
+          rm -f "$GITHUB_WORKSPACE/.gcloud-calls.log"
+      # service name: 44 chars, prefix "v1-2-3-4-5" (10), date "-t<10 digits>" (12)
+      # => 66 > 62, overflow 4, prefix truncated to 6 chars "v1-2-3"
+      - id: action
+        uses: .
+        env:
+          BASH_ENV: ${{ github.workspace }}/tests/fixtures/gcloud-bash-env.sh
+        with:
+          project_id: my-project
+          image_name: gcr.io/my-project/my-image
+          image_tag: 1.2.3.4.5
+          service_name: a-very-long-service-name-for-truncation-test
+          gcp_region: europe-west1
+      - name: Assert truncated revision
+        env:
+          REVISION: ${{ steps.action.outputs.cloud_run_revision }}
+          TAG: ${{ steps.action.outputs.deployed_image_tag }}
+        run: |
+          echo "revision: $REVISION"
+          echo "tag: $TAG"
+          NAME="a-very-long-service-name-for-truncation-test"
+          echo "service name length: ${#NAME}"
+          if [ "$TAG" != "1.2.3.4.5" ]; then
+            echo "FAIL: unexpected tag"
+            exit 1
+          fi
+          if ! echo "$REVISION" | grep -qE "^${NAME}-v1-2-3-t[0-9]{10}\$"; then
+            echo "FAIL: revision prefix was not truncated as expected"
+            exit 1
+          fi
+          SUFFIX="${REVISION#${NAME}-}"
+          if [ $(( ${#NAME} + ${#SUFFIX} )) -gt 62 ]; then
+            echo "FAIL: composed name exceeds 62 chars"
+            exit 1
+          fi
+          if ! grep '^gcloud run deploy' "$GITHUB_WORKSPACE/.gcloud-calls.log" | grep -qF -- "--revision-suffix=v1-2-3-t"; then
+            echo "FAIL: deploy did not use truncated revision suffix"
+            exit 1
+          fi
+          echo "PASS"

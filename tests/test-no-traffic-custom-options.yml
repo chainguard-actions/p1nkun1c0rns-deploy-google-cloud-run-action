@@ -1,0 +1,79 @@
+name: Test no_traffic with custom options and env vars
+on:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - name: Prepare fake gcloud
+        run: |
+          chmod +x "$GITHUB_WORKSPACE/tests/fixtures/bin/gcloud"
+          rm -f "$GITHUB_WORKSPACE/.gcloud-calls.log"
+      - id: action
+        uses: .
+        env:
+          BASH_ENV: ${{ github.workspace }}/tests/fixtures/gcloud-bash-env.sh
+          FAKE_SERVICE_EXISTS: "true"
+          SET_ENV_FOO: bar
+          SET_SECRET_DB: DB_PASS=db-pass:latest
+        with:
+          project_id: my-project
+          image_name: gcr.io/my-project/my-image
+          service_name: My-Service
+          gcp_region: europe-west3
+          no_traffic: "true"
+          allow_unauthenticated: "false"
+          cpu_throttling: "false"
+          startup_boost: "true"
+          service_account: runner@my-project.iam.gserviceaccount.com
+          cloudsql_instances: my-project:europe-west3:db
+          vpc_connector: my-connector
+          ingress: internal
+          execution_environment: gen2
+          memory: 512Mi
+      - name: Assert outputs
+        env:
+          REVISION: ${{ steps.action.outputs.cloud_run_revision }}
+          ENDPOINT: ${{ steps.action.outputs.cloud_run_endpoint }}
+          TAG: ${{ steps.action.outputs.deployed_image_tag }}
+        run: |
+          echo "revision: $REVISION"
+          echo "endpoint: $ENDPOINT"
+          echo "tag: $TAG"
+          if [ "$TAG" != "latest" ]; then
+            echo "FAIL: expected default tag 'latest'"
+            exit 1
+          fi
+          if ! echo "$REVISION" | grep -qE '^my-service-vlatest-t[0-9]+$'; then
+            echo "FAIL: unexpected revision (service name should be lowercased)"
+            exit 1
+          fi
+          if [ -n "$ENDPOINT" ]; then
+            echo "FAIL: endpoint should be empty when no_traffic=true"
+            exit 1
+          fi
+          echo "PASS"
+      - name: Assert gcloud invocation
+        run: |
+          LOG="$GITHUB_WORKSPACE/.gcloud-calls.log"
+          cat "$LOG"
+          DEPLOY="$(grep '^gcloud run deploy' "$LOG")"
+          for want in "gcloud run deploy my-service" "--image=gcr.io/my-project/my-image:latest" \
+                      "--memory=512Mi" "--no-traffic" "--no-allow-unauthenticated" \
+                      "--no-cpu-throttling" "--cpu-boost" \
+                      "--service-account=runner@my-project.iam.gserviceaccount.com" \
+                      "--set-cloudsql-instances=my-project:europe-west3:db" \
+                      "--vpc-connector=my-connector" "--vpc-egress=private-ranges-only" \
+                      "--ingress=internal" "--execution-environment=gen2" \
+                      "--set-env-vars=^---__---^FOO=bar" "--set-secrets=DB_PASS=db-pass:latest"; do
+            if ! echo "$DEPLOY" | grep -qF -- "$want"; then
+              echo "FAIL: deploy command missing '$want'"
+              exit 1
+            fi
+          done
+          if grep -q 'update-traffic' "$LOG"; then
+            echo "FAIL: update-traffic must not be called when no_traffic=true"
+            exit 1
+          fi
+          echo "PASS"
